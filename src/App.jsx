@@ -79,8 +79,19 @@ export default function App() {
     if (!supabase) return;
     (async () => {
       if (!session?.user) { setIsAdmin(false); await loadAll(); return; }
-      const { data } = await supabase.from("admin_users").select("user_id").eq("user_id", session.user.id).maybeSingle();
-      setIsAdmin(!!data);
+      const { data, error } = await supabase
+  .from("admin_users")
+  .select("user_id")
+  .eq("user_id", session.user.id)
+  .maybeSingle();
+
+if (error) {
+  setIsAdmin(false);
+  notify("Erro ao verificar administrador: " + error.message);
+  console.error("Erro admin_users:", error);
+} else {
+  setIsAdmin(!!data);
+}
       await loadAll();
     })();
   }, [session]);
