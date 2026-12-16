@@ -117,19 +117,29 @@ export default function App() {
   }
 
   // Restaura a rolagem depois que o React terminar de atualizar a tela.
-  useLayoutEffect(() => {
-    if (!restoreScrollRef.current) return;
+  useEffect(() => {
+  if (!restoreScrollRef.current) return;
 
-    const { x, y } = scrollPositionRef.current;
+  const { x, y } = scrollPositionRef.current;
 
+  requestAnimationFrame(() => {
     window.scrollTo({
       left: x,
       top: y,
-      behavior: "auto"
+      behavior: "instant"
     });
 
-    restoreScrollRef.current = false;
-  }, [resultDrafts]);
+    requestAnimationFrame(() => {
+      window.scrollTo({
+        left: x,
+        top: y,
+        behavior: "instant"
+      });
+
+      restoreScrollRef.current = false;
+    });
+  });
+}, [resultDrafts]);
 
   const notify = (s) => {
     setNotice(s);
