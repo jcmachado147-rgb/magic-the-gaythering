@@ -16,3 +16,5 @@
 footer{text-align:center;padding:30px 0 40px;border-top:1px solid #382b40;color:#aa9ab3}.footer-mark{font-family:'Space Grotesk';font-weight:800;letter-spacing:1.5px;color:#e0a6df}footer p{font-size:13px}footer small{font-size:10px}
 .setup{min-height:100vh;display:grid;place-items:center;padding:20px}.setup-card{max-width:550px;background:#21182a;border:1px solid #62446d;border-radius:18px;padding:30px;text-align:center}.setup-card svg{color:#e6a2df}.setup-card h1{font-family:'Space Grotesk';font-size:30px}.setup-card p{color:#c7b8ce;line-height:1.7;font-size:14px}.setup-card code{color:#f1c5ed}
 @media(max-width:600px){.app-shell{padding:0 13px}.hero{padding-top:38px}.hero-stats{gap:23px}.hero-stats strong{font-size:23px}.nav{top:5px}.nav button{padding:9px 10px;font-size:11px}.content{padding-top:25px}.section-heading h2{font-size:22px}.section-heading{align-items:flex-end}.lineups{grid-template-columns:1fr}.match-title{gap:10px;font-size:13px}.format-row{font-size:11px}}
+
+.save-all{margin-top:18px;min-width:260px}.admin-result select{margin-top:8px}
