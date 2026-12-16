@@ -31,7 +31,12 @@ function makeRoundRobin(teams) {
   }
   return rounds;
 }
-const pointsFrom = (teamId, results) => results.filter(r => r.winner_team_id === teamId).length;
+const pointsFrom = (teamId, results, matches) => {
+  const teamMatchIds = new Set(matches.filter(m => m.team_a_id === teamId || m.team_b_id === teamId).map(m => m.id));
+  const wins = results.filter(r => teamMatchIds.has(r.match_id) && r.winner_team_id === teamId).length;
+  const draws = results.filter(r => teamMatchIds.has(r.match_id) && r.is_draw).length;
+  return wins * 3 + draws;
+};
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -48,12 +53,12 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState("");
   const [newPlayers, setNewPlayers] = useState(DEFAULT_PLAYERS.join("\n"));
   const [busy, setBusy] = useState(false);
+  const [resultDrafts, setResultDrafts] = useState({});
 
   const notify = (s) => { setNotice(s); window.setTimeout(() => setNotice(""), 4500); };
 
   async function loadAll() {
     if (!supabase) { setLoading(false); return; }
-    setLoading(true);
     const [p,t,m,r,tm] = await Promise.all([
       supabase.from("players").select("*").order("name"),
       supabase.from("teams").select("*").order("created_at"),
@@ -79,40 +84,25 @@ export default function App() {
     if (!supabase) return;
     (async () => {
       if (!session?.user) { setIsAdmin(false); await loadAll(); return; }
-      const { data, error } = await supabase
-  .from("admin_users")
-  .select("user_id")
-  .eq("user_id", session.user.id)
-  .maybeSingle();
-
-if (error) {
-  setIsAdmin(false);
-  notify("Erro ao verificar administrador: " + error.message);
-  console.error("Erro admin_users:", error);
-} else {
-  setIsAdmin(!!data);
-  notify(
-    "Diagnóstico: " +
-    "Login: " + session.user.email +
-    " | ID autenticado: " + session.user.id +
-    " | ID encontrado: " + (data?.user_id || "NENHUM")
-  );
-  console.log("Diagnóstico admin:", {
-    email: session.user.email,
-    idAutenticado: session.user.id,
-    registroEncontrado: data
-  });
-}
+      const { data, error } = await supabase.from("admin_users").select("user_id").eq("user_id", session.user.id).maybeSingle();
+      if (error) {
+        setIsAdmin(false);
+        notify("Erro ao verificar administrador: " + error.message);
+      } else {
+        setIsAdmin(!!data);
+      }
       await loadAll();
     })();
   }, [session]);
 
   const teamMembers = (teamId) => members.filter(m => m.team_id === teamId).map(m => m.players?.name).filter(Boolean);
   const standings = useMemo(() => teams.map(t => {
-    const won = pointsFrom(t.id, results);
-    const played = results.filter(r => matches.some(m => m.id === r.match_id && (m.team_a_id === t.id || m.team_b_id === t.id))).length;
-    return {...t, points: won, played};
-  }).sort((a,b) => b.points - a.points || a.name.localeCompare(b.name)), [teams, results, matches]);
+    const teamMatchIds = new Set(matches.filter(m => m.team_a_id === t.id || m.team_b_id === t.id).map(m => m.id));
+    const won = results.filter(r => teamMatchIds.has(r.match_id) && r.winner_team_id === t.id).length;
+    const draws = results.filter(r => teamMatchIds.has(r.match_id) && r.is_draw).length;
+    const played = results.filter(r => teamMatchIds.has(r.match_id) && (r.winner_team_id || r.is_draw)).length;
+    return {...t, wins: won, draws, points: pointsFrom(t.id, results, matches), played};
+  }).sort((a,b) => b.points - a.points || b.wins - a.wins || a.name.localeCompare(b.name)), [teams, results, matches]);
 
   async function signIn(e) {
     e.preventDefault();
@@ -151,26 +141,67 @@ if (error) {
     notify("Sorteio e calendário gerados!"); await loadAll(); setTab("teams");
   }
 
-  async function saveResult(match, format, winnerId) {
-    const existing = results.find(r => r.match_id === match.id && r.format === format);
-    let query;
-    if (existing) query = supabase.from("match_results").update({winner_team_id: winnerId || null}).eq("id", existing.id);
-    else query = supabase.from("match_results").insert({match_id:match.id, format, winner_team_id:winnerId || null});
-    const {error} = await query;
-    if (error) notify(error.message); else { notify("Resultado atualizado."); await loadAll(); }
+  function getResultDraft(match, format) {
+    const key = `${match.id}::${format}`;
+    if (resultDrafts[key]) return resultDrafts[key];
+    const saved = results.find(r => r.match_id === match.id && r.format === format);
+    return {
+      match_id: match.id,
+      format,
+      player_a_id: saved?.player_a_id || "",
+      player_b_id: saved?.player_b_id || "",
+      winner_team_id: saved?.winner_team_id || "",
+      is_draw: !!saved?.is_draw
+    };
   }
 
-  async function saveLineup(match, format, side, playerId) {
-    const field = side === "a" ? "player_a_id" : "player_b_id";
-    const existing = results.find(r => r.match_id === match.id && r.format === format);
-    if (existing) {
-      const {error} = await supabase.from("match_results").update({[field]:playerId || null}).eq("id", existing.id);
-      if (error) return notify(error.message);
-    } else {
-      const {error} = await supabase.from("match_results").insert({match_id:match.id,format,[field]:playerId || null});
-      if (error) return notify(error.message);
-    }
-    await loadAll();
+  function changeResultDraft(match, format, field, value) {
+    const key = `${match.id}::${format}`;
+    const current = getResultDraft(match, format);
+    setResultDrafts(prev => ({...prev, [key]: {...current, [field]: value}}));
+  }
+
+  function changeResultOutcome(match, format, value) {
+    const key = `${match.id}::${format}`;
+    setResultDrafts(prev => {
+      const current = prev[key] || getResultDraft(match, format);
+      return {...prev, [key]: {
+        ...current,
+        is_draw: value === "draw",
+        winner_team_id: value === "draw" ? "" : value
+      }};
+    });
+  }
+
+  async function saveAllResults() {
+    const drafts = Object.values(resultDrafts);
+    if (!drafts.length) return notify("Não há alterações pendentes para salvar.");
+    const rows = drafts.map(d => ({
+      match_id: d.match_id,
+      format: d.format,
+      player_a_id: d.player_a_id || null,
+      player_b_id: d.player_b_id || null,
+      winner_team_id: d.is_draw ? null : (d.winner_team_id || null),
+      is_draw: !!d.is_draw
+    }));
+    setBusy(true);
+    const {data, error} = await supabase
+      .from("match_results")
+      .upsert(rows, {onConflict: "match_id,format"})
+      .select();
+    setBusy(false);
+    if (error) return notify("Não foi possível salvar os lançamentos: " + error.message);
+    setResults(prev => {
+      const next = [...prev];
+      (data || rows).forEach(row => {
+        const index = next.findIndex(r => r.match_id === row.match_id && r.format === row.format);
+        if (index >= 0) next[index] = {...next[index], ...row};
+        else next.push(row);
+      });
+      return next;
+    });
+    setResultDrafts({});
+    notify(`${rows.length} lançamento(s) salvo(s) com sucesso!`);
   }
 
   async function resetTournament() {
@@ -193,7 +224,7 @@ if (error) {
           <div><strong>{players.length}</strong><small>Participantes</small></div>
           <div><strong>{teams.length}</strong><small>Trios</small></div>
           <div><strong>{new Set(matches.map(m=>m.round_number)).size}</strong><small>Rodadas</small></div>
-          <div><strong>{results.filter(r=>r.winner_team_id).length}</strong><small>Resultados</small></div>
+          <div><strong>{results.filter(r=>r.winner_team_id || r.is_draw).length}</strong><small>Resultados</small></div>
         </div>
       </div>
     </header>
@@ -211,10 +242,10 @@ if (error) {
         {tab==="ranking" && <section>
           <div className="section-heading"><div><span className="kicker">PLACAR GERAL</span><h2><Trophy/> Classificação</h2></div><button className="ghost" onClick={loadAll}><RefreshCw size={16}/> Atualizar</button></div>
           {!teams.length ? <div className="empty"><Crown size={30}/><h3>O campeonato ainda não começou</h3><p>As equipes e a classificação aparecerão aqui assim que o sorteio for realizado.</p></div> :
-            <div className="table-wrap"><table><thead><tr><th>Posição</th><th>Equipe</th><th>Jogadores</th><th>Partidas vencidas</th><th>Pontos</th></tr></thead><tbody>
-              {standings.map((t,i)=><tr key={t.id}><td><span className={`rank rank-${i+1}`}>{i+1}º</span></td><td><strong>{t.name}</strong></td><td>{teamMembers(t.id).join(", ")}</td><td>{t.points}</td><td><strong className="points">{t.points}</strong></td></tr>)}
+            <div className="table-wrap"><table><thead><tr><th>Posição</th><th>Equipe</th><th>Jogadores</th><th>Vitórias</th><th>Empates</th><th>Pontos</th></tr></thead><tbody>
+              {standings.map((t,i)=><tr key={t.id}><td><span className={`rank rank-${i+1}`}>{i+1}º</span></td><td><strong>{t.name}</strong></td><td>{teamMembers(t.id).join(", ")}</td><td>{t.wins}</td><td>{t.draws}</td><td><strong className="points">{t.points}</strong></td></tr>)}
             </tbody></table></div>}
-          <p className="fineprint">Cada vitória em uma partida MD3 vale 1 ponto. O desempate deverá ser definido pela organização.</p>
+          <p className="fineprint">Cada vitória em uma MD3 vale 3 pontos; cada empate vale 1 ponto para cada trio. Derrota vale 0. Em caso de igualdade, prevalece o maior número de vitórias.</p>
         </section>}
 
         {tab==="teams" && <section>
@@ -229,7 +260,7 @@ if (error) {
             [...new Set(matches.map(m=>m.round_number))].map(round=><div className="round" key={round}><h3>Rodada {round}</h3>{matches.filter(m=>m.round_number===round).map(m=>{
               const a=teams.find(t=>t.id===m.team_a_id), b=teams.find(t=>t.id===m.team_b_id);
               return <article className="match-card" key={m.id}><div className="match-title"><strong>{a?.name}</strong><span>VS</span><strong>{b?.name}</strong></div>
-                <div className="match-detail">{FORMATS.map(f=>{const r=results.find(x=>x.match_id===m.id && x.format===f);return <div className="format-row" key={f}><span>{f}</span><b>{r?.winner_team_id ? (r.winner_team_id===a?.id?a?.name:b?.name) : "Aguardando resultado"}</b></div>})}</div>
+                <div className="match-detail">{FORMATS.map(f=>{const r=results.find(x=>x.match_id===m.id && x.format===f);return <div className="format-row" key={f}><span>{f}</span><b>{r?.is_draw ? "Empate" : r?.winner_team_id ? (r.winner_team_id===a?.id?a?.name:b?.name) : "Aguardando resultado"}</b></div>})}</div>
               </article>;
             })}</div>)}
         </section>}
@@ -242,11 +273,13 @@ if (error) {
               <div className="admin-top"><div><strong>Administrador autenticado</strong><small>{session.user.email}</small></div><button className="ghost" onClick={signOut}><LogOut size={15}/> Sair</button></div>
               <div className="admin-block"><h3>1. Cadastrar participantes</h3><p>Um nome por linha. São aceitos 12 ou 15 participantes.</p><textarea value={newPlayers} onChange={e=>setNewPlayers(e.target.value)} rows="9"/><button className="primary" disabled={busy || players.length>0} onClick={savePlayers}>Salvar participantes</button>{players.length>0 && <small>Já existem {players.length} participantes cadastrados.</small>}</div>
               <div className="admin-block"><h3>2. Sortear equipes e gerar calendário</h3><p>O sorteio cria trios de três jogadores e confrontos em turno único.</p><button className="primary" disabled={busy || ![12,15].includes(players.length) || teams.length>0} onClick={drawTeams}>Sortear trios e gerar confrontos</button></div>
-              <div className="admin-block"><h3>3. Registrar escalações e resultados</h3><p>Escolha quem representa cada trio em cada formato. Registre o trio vencedor da MD3. O resultado alimenta a classificação pública.</p>
-                {matches.map(m=>{const a=teams.find(t=>t.id===m.team_a_id),b=teams.find(t=>t.id===m.team_b_id);return <div className="admin-match" key={m.id}><strong>Rodada {m.round_number}: {a?.name} × {b?.name}</strong>{FORMATS.map(f=>{const r=results.find(x=>x.match_id===m.id&&x.format===f);return <div className="admin-result" key={f}><b>{f}</b><div className="lineups">
-                  <select value={r?.player_a_id||""} onChange={e=>saveLineup(m,f,"a",e.target.value)}><option value="">Jogador de {a?.name}</option>{teamMembers(a?.id).map(name=>{const p=players.find(x=>x.name===name);return <option value={p?.id} key={p?.id}>{name}</option>})}</select>
-                  <select value={r?.player_b_id||""} onChange={e=>saveLineup(m,f,"b",e.target.value)}><option value="">Jogador de {b?.name}</option>{teamMembers(b?.id).map(name=>{const p=players.find(x=>x.name===name);return <option value={p?.id} key={p?.id}>{name}</option>})}</select>
-                </div><select value={r?.winner_team_id||""} onChange={e=>saveResult(m,f,e.target.value)}><option value="">Resultado da MD3 — aguardando</option><option value={a?.id}>{a?.name} venceu</option><option value={b?.id}>{b?.name} venceu</option></select></div>})}</div>})}
+              <div className="admin-block"><h3>3. Registrar escalações e resultados</h3><p>Preencha as escalações e os resultados de todas as rodadas. Nada será enviado ao banco enquanto você não clicar em “Salvar todos os lançamentos”.</p>
+                {matches.map(m=>{const a=teams.find(t=>t.id===m.team_a_id),b=teams.find(t=>t.id===m.team_b_id);return <div className="admin-match" key={m.id}><strong>Rodada {m.round_number}: {a?.name} × {b?.name}</strong>{FORMATS.map(f=>{const draft=getResultDraft(m,f);return <div className="admin-result" key={f}><b>{f}</b><div className="lineups">
+                  <select value={draft.player_a_id} onChange={e=>changeResultDraft(m,f,"player_a_id",e.target.value)}><option value="">Jogador de {a?.name}</option>{teamMembers(a?.id).map(name=>{const p=players.find(x=>x.name===name);return <option value={p?.id} key={p?.id}>{name}</option>})}</select>
+                  <select value={draft.player_b_id} onChange={e=>changeResultDraft(m,f,"player_b_id",e.target.value)}><option value="">Jogador de {b?.name}</option>{teamMembers(b?.id).map(name=>{const p=players.find(x=>x.name===name);return <option value={p?.id} key={p?.id}>{name}</option>})}</select>
+                </div><select value={draft.is_draw ? "draw" : draft.winner_team_id} onChange={e=>changeResultOutcome(m,f,e.target.value)}><option value="">Resultado da MD3 — aguardando</option><option value={a?.id}>{a?.name} venceu</option><option value={b?.id}>{b?.name} venceu</option><option value="draw">Empate</option></select></div>})}</div>})}
+                <button className="primary save-all" disabled={busy || Object.keys(resultDrafts).length===0} onClick={saveAllResults}>{busy ? "Salvando..." : `Salvar todos os lançamentos (${Object.keys(resultDrafts).length})`}</button>
+                <p className="fineprint">As alterações ficam provisórias na tela até você salvar. A classificação é atualizada automaticamente após a confirmação, sem recarregar a página.</p>
               </div>
               <div className="admin-block danger-zone"><h3>4. Reiniciar campeonato</h3><p>Apaga equipes, confrontos e resultados, preservando os participantes.</p><button className="danger" disabled={busy || !teams.length} onClick={resetTournament}>Reiniciar campeonato</button></div>
             </div>}
