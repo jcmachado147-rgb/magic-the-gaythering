@@ -91,6 +91,17 @@ if (error) {
   console.error("Erro admin_users:", error);
 } else {
   setIsAdmin(!!data);
+  notify(
+    "Diagnóstico: " +
+    "Login: " + session.user.email +
+    " | ID autenticado: " + session.user.id +
+    " | ID encontrado: " + (data?.user_id || "NENHUM")
+  );
+  console.log("Diagnóstico admin:", {
+    email: session.user.email,
+    idAutenticado: session.user.id,
+    registroEncontrado: data
+  });
 }
       await loadAll();
     })();
